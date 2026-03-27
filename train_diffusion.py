@@ -270,11 +270,19 @@ def run():
             # 2. 原始 MSE 损失
             loss_raw = F.mse_loss(noise_pred, noise, reduction='none')
 
+            # 2.5. 🚀 diffusion timestep reweighting (p2 / SNR weighting)
+            # Focus learning on mid/late timesteps where reconstruction is harder.
+            alphas_cumprod = noise_scheduler.alphas_cumprod.to(device)
+            alpha_t = alphas_cumprod[timesteps].view(bs, 1, 1, 1)
+            snr = alpha_t / (1.0 - alpha_t + 1e-8)
+            p2_gamma = 1.0
+            p2_weight = (snr + 1.0).pow(-p2_gamma)
+
             # 3. 通道加权 (重点惩罚角度和宽度)
             channel_weights = torch.tensor([1.0, 2.0, 2.0, 1.5]).view(1, 4, 1, 1).to(device)
 
             # 4. 组合惩罚
-            loss = (loss_raw * weight_mask.expand_as(loss_raw) * channel_weights).mean()
+            loss = (loss_raw * p2_weight * weight_mask.expand_as(loss_raw) * channel_weights).mean()
             # ==========================================
 
             # 🚀 反向传播与优化
