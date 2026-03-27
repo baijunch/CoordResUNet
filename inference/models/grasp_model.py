@@ -41,6 +41,14 @@ class GraspModel(nn.Module):
         y_pos, y_cos, y_sin, y_width = yc
         pos_pred, cos_pred, sin_pred, width_pred = self(xc)
 
+        # Align model output size to label size when a head predicts lower-resolution maps.
+        target_size = y_pos.shape[-2:]
+        if pos_pred.shape[-2:] != target_size:
+            pos_pred = F.interpolate(pos_pred, size=target_size, mode='bilinear', align_corners=False)
+            cos_pred = F.interpolate(cos_pred, size=target_size, mode='bilinear', align_corners=False)
+            sin_pred = F.interpolate(sin_pred, size=target_size, mode='bilinear', align_corners=False)
+            width_pred = F.interpolate(width_pred, size=target_size, mode='bilinear', align_corners=False)
+
         # 核心修改点：为不同任务分配权重
         p_loss = F.smooth_l1_loss(pos_pred, y_pos)
         cos_loss = F.smooth_l1_loss(cos_pred, y_cos)
