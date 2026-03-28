@@ -3,6 +3,7 @@ import datetime
 import json
 import logging
 import os
+import shutil
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 import sys
 import types
@@ -218,6 +219,18 @@ def parse_args():
                         help='Force code to run in CPU mode')
     parser.add_argument('--random-seed', type=int, default=123,
                         help='Random seed for numpy')
+    parser.add_argument(
+        '--save-epoch-checkpoints',
+        action='store_true',
+        default=False,
+        help='If set, save a full checkpoint every epoch (large). Otherwise only best_model.pth is updated.',
+    )
+    parser.add_argument(
+        '--export-checkpoint-dir',
+        type=str,
+        default='',
+        help='Optional directory (e.g. UNC path on Server 2) to copy best_model.pth when validation IoU improves.',
+    )
 
     args = parser.parse_args()
     return args
@@ -463,7 +476,7 @@ def run():
     sys.stdout = sys.__stdout__
     f.close()
 
-    best_iou = 0.0
+    best_iou = -1.0
     for epoch in range(args.epochs):
         logging.info('Beginning Epoch {:02d}'.format(epoch))
         train_results = train(epoch, net, device, train_data, optimizer, args.batches_per_epoch, vis=args.vis)
@@ -488,11 +501,33 @@ def run():
         for n, l in test_results['losses'].items():
             tb.add_scalar('val_loss/' + n, l, epoch)
 
-        # Save best performing network
         iou = test_results['correct'] / (test_results['correct'] + test_results['failed'])
-        # if iou > best_iou or epoch == 0 or (epoch % 10) == 0:
-        torch.save(net, os.path.join(save_folder, 'epoch_%02d_iou_%0.2f' % (epoch, iou)))
-        best_iou = iou
+        if args.save_epoch_checkpoints:
+            torch.save(net, os.path.join(save_folder, 'epoch_%02d_iou_%0.2f' % (epoch, iou)))
+        if iou > best_iou:
+            best_iou = iou
+            best_path = os.path.join(save_folder, 'best_model.pth')
+            torch.save(net, best_path)
+            manifest = {
+                'epoch': int(epoch),
+                'val_iou': float(iou),
+                'description': args.description,
+                'network': args.network,
+                'dataset': args.dataset,
+                'commit_export': 'best_model.pth',
+            }
+            with open(os.path.join(save_folder, 'best_manifest.json'), 'w', encoding='utf-8') as mf:
+                json.dump(manifest, mf, indent=2)
+            if args.export_checkpoint_dir:
+                export_root = os.path.expanduser(args.export_checkpoint_dir.strip())
+                if export_root:
+                    os.makedirs(export_root, exist_ok=True)
+                    export_name = 'best_{}_{}.pth'.format(args.network, args.dataset)
+                    export_path = os.path.join(export_root, export_name)
+                    shutil.copy2(best_path, export_path)
+                    with open(os.path.join(export_root, 'best_manifest.json'), 'w', encoding='utf-8') as mf:
+                        json.dump({**manifest, 'exported_to': export_path}, mf, indent=2)
+                    logging.info('Exported best checkpoint to %s', export_path)
 
 
 if __name__ == '__main__':
