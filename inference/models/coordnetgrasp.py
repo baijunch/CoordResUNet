@@ -70,7 +70,9 @@ class DecoupledCAHead(nn.Module):
         self.loc_branch = nn.Sequential(
             CABottleneck(in_channels, in_channels),
             nn.Conv2d(in_channels, in_channels // 2, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
+            nn.GELU(),
+            nn.Conv2d(in_channels // 2, in_channels // 2, kernel_size=3, padding=1),
+            nn.GELU(),
             nn.Dropout(p=prob)
         )
         
@@ -78,7 +80,9 @@ class DecoupledCAHead(nn.Module):
         self.ang_branch = nn.Sequential(
             CABottleneck(in_channels, in_channels),
             nn.Conv2d(in_channels, in_channels // 2, kernel_size=3, padding=1),
-            nn.ReLU(inplace=True),
+            nn.GELU(),
+            nn.Conv2d(in_channels // 2, in_channels // 2, kernel_size=3, padding=1),
+            nn.GELU(),
             nn.Dropout(p=prob)
         )
 
