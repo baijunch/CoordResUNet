@@ -50,7 +50,15 @@ class GraspModel(nn.Module):
             width_pred = F.interpolate(width_pred, size=target_size, mode='bilinear', align_corners=False)
 
         # 核心修改点：为不同任务分配权重
-        p_loss = F.smooth_l1_loss(pos_pred, y_pos)
+        # Grasp-Focal on quality map to handle extreme foreground/background imbalance.
+        # y_pos is a soft mask in [0, 1]; use focal BCE-with-logits for stable gradients.
+        focal_alpha = 0.25
+        focal_gamma = 2.0
+        bce = F.binary_cross_entropy_with_logits(pos_pred, y_pos, reduction='none')
+        pos_prob = torch.sigmoid(pos_pred)
+        pt = y_pos * pos_prob + (1.0 - y_pos) * (1.0 - pos_prob)
+        alpha_t = y_pos * focal_alpha + (1.0 - y_pos) * (1.0 - focal_alpha)
+        p_loss = (alpha_t * (1.0 - pt).pow(focal_gamma) * bce).mean()
         cos_loss = F.smooth_l1_loss(cos_pred, y_cos)
         sin_loss = F.smooth_l1_loss(sin_pred, y_sin)
         width_loss = F.smooth_l1_loss(width_pred, y_width)

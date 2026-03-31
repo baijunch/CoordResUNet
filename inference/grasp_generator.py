@@ -31,7 +31,9 @@ class GraspGenerator:
         self.cam_pose = np.loadtxt('saved_data/camera_pose.txt', delimiter=' ')
         self.cam_depth_scale = np.loadtxt('saved_data/camera_depth_scale.txt', delimiter=' ')
 
-        homedir = os.path.join(os.path.expanduser('~'), "grasp-comms")
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        homedir = os.path.join(repo_root, "grasp-comms")
+        os.makedirs(homedir, exist_ok=True)
         self.grasp_request = os.path.join(homedir, "grasp_request.npy")
         self.grasp_available = os.path.join(homedir, "grasp_available.npy")
         self.grasp_pose = os.path.join(homedir, "grasp_pose.npy")
