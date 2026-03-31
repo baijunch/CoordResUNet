@@ -1,15 +1,18 @@
 import argparse
+import json
 import logging
+import os
 import time
 
 import numpy as np
+import torch
 import torch.utils.data
 
 from hardware.device import get_device
 from inference.post_process import post_process_output
 from utils.data import get_dataset
 from utils.dataset_processing import evaluation, grasp
-from utils.visualisation.plot import save_results,plot_results
+from utils.visualisation.plot import plot_results
 import matplotlib.pyplot as plt
 
 logging.basicConfig(level=logging.INFO)
@@ -19,13 +22,13 @@ def parse_args():
     parser = argparse.ArgumentParser(description='Evaluate networks')
 
     # Network
-    parser.add_argument('--network',  type=str,default='/home/featurize/work/SE-ResUNet/logs/UNet_ParC_CAtten_v1_b32_OW/epoch_08_iou_0.85',
-                        help='Path to saved networks to evaluate')
+    parser.add_argument('--network',  type=str, required=True,
+                        help='Path to saved network to evaluate (e.g. logs/<run>/best_model.pth)')
 
     # Dataset
-    parser.add_argument('--dataset', type=str,default='cornell',
-                        help='Dataset Name ("cornell" or "jaquard")')
-    parser.add_argument('--dataset-path', type=str,default='/home/featurize/data/cornell',
+    parser.add_argument('--dataset', type=str, default='jacquard',
+                        help='Dataset Name ("cornell" or "jacquard")')
+    parser.add_argument('--dataset-path', type=str, required=True,
                         help='Path to dataset')
     parser.add_argument('--use-depth', type=int, default=1,
                         help='Use Depth image for evaluation (1/0)')
@@ -41,16 +44,20 @@ def parse_args():
                         help='Shift the start point of the dataset to use a different test/train split')
     parser.add_argument('--num-workers', type=int, default=16,
                         help='Dataset workers')
+    parser.add_argument('--out-dir', type=str, default='results/eval',
+                        help='Output directory for reports and optional visualisations')
 
     # Evaluation
     parser.add_argument('--n-grasps', type=int, default=1,
                         help='Number of grasps to consider per image')
     parser.add_argument('--iou-threshold', type=float, default=0.25,
                         help='Threshold for IOU matching')
-    parser.add_argument('--iou-eval', action='store_true',
-                        help='Compute success based on IoU metric.')
+    parser.add_argument('--iou-eval', action='store_true', default=True,
+                        help='Compute success based on IoU metric. (default: True)')
     parser.add_argument('--jacquard-output', action='store_true',
                         help='Jacquard-dataset style output')
+    parser.add_argument('--save-failures', type=int, default=0,
+                        help='If > 0, save this many failure-case visualisations to out-dir/failures/')
 
     # Misc.
     parser.add_argument('--vis', action='store_true',
@@ -72,6 +79,8 @@ def parse_args():
 
 if __name__ == '__main__':
     args = parse_args()
+    if os.name == "nt" and args.num_workers != 0:
+        args.num_workers = 0
 
     # Get the compute device
     device = get_device(args.force_cpu)
@@ -103,13 +112,17 @@ if __name__ == '__main__':
     )
     logging.info('Done')
 
-    network=args.network
-    logging.info('\nEvaluating model {}'.format(network))
+    os.makedirs(args.out_dir, exist_ok=True)
+    network = args.network
+    logging.info('\nEvaluating model %s', network)
 
     # Load Network
-    net = torch.load(network)
+    net = torch.load(network, map_location=device)
+    net = net.to(device)
+    net.eval()
 
     results = {'correct': 0, 'failed': 0}
+    failures_saved = 0
 
     if args.jacquard_output:
         jo_fn = network + '_jacquard_output.txt'
@@ -117,7 +130,7 @@ if __name__ == '__main__':
             pass
 
     start_time = time.time()
-    id = 0
+    per_sample = []
     with torch.no_grad():
         for idx, (x, y, didx, rot, zoom) in enumerate(test_data):
             xc = x.to(device)
@@ -127,6 +140,7 @@ if __name__ == '__main__':
             q_img, ang_img, width_img = post_process_output(lossd['pred']['pos'], lossd['pred']['cos'],
                                                             lossd['pred']['sin'], lossd['pred']['width'])
 
+            s = None
             if args.iou_eval:
                 s = evaluation.calculate_iou_match(q_img, ang_img, test_data.dataset.get_gtbb(didx, rot, zoom),
                                                     no_grasps=args.n_grasps,
@@ -137,6 +151,11 @@ if __name__ == '__main__':
                     results['correct'] += 1
                 else:
                     results['failed'] += 1
+            per_sample.append({
+                'idx': int(idx),
+                'dataset_idx': int(didx),
+                'success': bool(s) if s is not None else None,
+            })
 
             if args.jacquard_output:
                 grasps = grasp.detect_grasps(q_img, ang_img, width_img=width_img, no_grasps=1)
@@ -144,18 +163,6 @@ if __name__ == '__main__':
                     for g in grasps:
                         f.write(test_data.dataset.get_jname(didx) + '\n')
                         f.write(g.to_jacquard(scale=1024 / 300) + '\n')
-            # if not s: 
-            #     if args.vis:
-            #         save_results(
-            #             rgb_img=test_data.dataset.get_rgb(didx, rot, zoom, normalise=False),
-            #             depth_img=test_data.dataset.get_depth(didx, rot, zoom),
-            #             grasp_q_img=q_img,
-            #             grasp_angle_img=ang_img,
-            #             id = id,
-            #             no_grasps=args.n_grasps,
-            #             grasp_width_img=width_img
-            #         )
-            #         id +=1
             
             if args.vis:
                 fig = plt.figure(figsize=(20, 20))
@@ -167,18 +174,57 @@ if __name__ == '__main__':
                     no_grasps=args.n_grasps,
                     grasp_width_img=width_img
                 )
-                fig.savefig('grcnn_cornell/{}.pdf'.format(idx))
-                fig.savefig('grcnn_cornell/{}.png'.format(idx))
+                fig.savefig(os.path.join(args.out_dir, f'vis_{idx:05d}.png'))
+                plt.close(fig)
+
+            if args.save_failures and (s is False) and failures_saved < args.save_failures:
+                failures_dir = os.path.join(args.out_dir, 'failures')
+                os.makedirs(failures_dir, exist_ok=True)
+                fig = plt.figure(figsize=(20, 20))
+                plot_results(
+                    fig=fig,
+                    rgb_img=test_data.dataset.get_rgb(didx, rot, zoom, normalise=False),
+                    depth_img=test_data.dataset.get_depth(didx, rot, zoom),
+                    grasp_q_img=q_img,
+                    grasp_angle_img=ang_img,
+                    no_grasps=args.n_grasps,
+                    grasp_width_img=width_img,
+                )
+                fig.savefig(os.path.join(failures_dir, f'fail_{failures_saved:03d}_val_{idx:05d}.png'))
+                plt.close(fig)
+                failures_saved += 1
+
         avg_time = (time.time() - start_time) / len(test_data)
         logging.info('Average evaluation time per image: {}ms'.format(avg_time * 1000))
 
         if args.iou_eval:
-            logging.info('IOU Results: %d/%d = %f' % (results['correct'],
-                                                      results['correct'] + results['failed'],
-                                                      results['correct'] / (results['correct'] + results['failed'])))
+            total = results['correct'] + results['failed']
+            iou = results['correct'] / total if total else 0.0
+            logging.info('Validation IoU (threshold=%0.2f): %d/%d = %f' % (args.iou_threshold, results['correct'], total, iou))
 
         if args.jacquard_output:
             logging.info('Jacquard output saved to {}'.format(jo_fn))
 
-        del net
-        torch.cuda.empty_cache()
+        report = {
+            'model_path': os.path.abspath(network),
+            'dataset': args.dataset,
+            'dataset_path': os.path.abspath(args.dataset_path),
+            'split': float(args.split),
+            'ds_shuffle': bool(args.ds_shuffle),
+            'ds_rotate': float(args.ds_rotate),
+            'num_workers': int(args.num_workers),
+            'iou_threshold': float(args.iou_threshold),
+            'n_grasps': int(args.n_grasps),
+            'correct': int(results['correct']),
+            'failed': int(results['failed']),
+            'val_iou': float(results['correct'] / (results['correct'] + results['failed'])) if (results['correct'] + results['failed']) else 0.0,
+            'avg_eval_time_ms': float(avg_time * 1000),
+            'failures_saved': int(failures_saved),
+        }
+        with open(os.path.join(args.out_dir, 'eval_report.json'), 'w', encoding='utf-8') as f:
+            json.dump(report, f, indent=2)
+        with open(os.path.join(args.out_dir, 'eval_per_sample.json'), 'w', encoding='utf-8') as f:
+            json.dump(per_sample, f)
+
+    del net
+    torch.cuda.empty_cache()
