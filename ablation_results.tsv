@@ -1,0 +1,5 @@
+variant	network	tag	description	epochs	best_epoch	best_val_iou	best_model_path	log_folder	status	notes
+ablation_v1_baseline	coordnet_ablate_v1	ablation_v1_baseline	Plain Coord-UNet + standard 3x3 head; no CA blocks; no decoupled head	15				E:\SE-ResUNet\SE-ResUNet\logs\ablation\260402_1038_ablation_v1_baseline\best_model.pth	E:\SE-ResUNet\SE-ResUNet\logs\ablation\260402_1038_ablation_v1_baseline\	running	Update best_epoch/best_val_iou from best_manifest.json when finished; run scripts/verify_best_checkpoint.py on run dir
+ablation_v2_baseline_CA	coordnet_ablate_v2	ablation_v2_baseline_CA	CA blocks in encoder/decoder + standard head	15				E:\SE-ResUNet\SE-ResUNet\logs\ablation\	pending	
+ablation_v3_baseline_decoupled	coordnet_ablate_v3	ablation_v3_baseline_decoupled	Plain backbone + DecoupledCAHead (CA only inside head)	15				E:\SE-ResUNet\SE-ResUNet\logs\ablation\	pending	
+ablation_v4_ours_final	coordnet_ablate_v4	ablation_v4_ours_final	Full CoordResUNet (CA path + decoupled head, Iter-1-style head)	15				E:\SE-ResUNet\SE-ResUNet\logs\ablation\	pending	

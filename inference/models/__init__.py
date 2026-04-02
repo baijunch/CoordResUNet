@@ -33,5 +33,17 @@ def get_network(network_name):
     elif network_name == 'coordnet':
         from .coordnetgrasp import CoordResUNet
         return CoordResUNet
+    elif network_name == 'coordnet_ablate_v1':
+        from .coordnet_ablation import CoordResUNetAblationV1
+        return CoordResUNetAblationV1
+    elif network_name == 'coordnet_ablate_v2':
+        from .coordnet_ablation import CoordResUNetAblationV2
+        return CoordResUNetAblationV2
+    elif network_name == 'coordnet_ablate_v3':
+        from .coordnet_ablation import CoordResUNetAblationV3
+        return CoordResUNetAblationV3
+    elif network_name == 'coordnet_ablate_v4':
+        from .coordnetgrasp import CoordResUNet
+        return CoordResUNet
     else:
         raise NotImplementedError('Network {} is not implemented'.format(network_name))

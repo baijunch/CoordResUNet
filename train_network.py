@@ -233,6 +233,7 @@ def parse_args():
     )
 
     args = parser.parse_args()
+    args.logdir = os.path.abspath(args.logdir)
     return args
 
 
@@ -400,6 +401,13 @@ def run():
     # add the handler to the root logger
     logging.getLogger('').addHandler(console)
 
+    root_drive, _ = os.path.splitdrive(os.path.abspath(save_folder))
+    if root_drive.upper() == 'C:':
+        logging.warning(
+            'Checkpoint logdir is on C: (%s). Prefer an E: path so weights stay off the system drive.',
+            save_folder,
+        )
+
     # Get the compute device
     device = get_device(args.force_cpu)
 
@@ -508,6 +516,8 @@ def run():
             best_iou = iou
             best_path = os.path.join(save_folder, 'best_model.pth')
             torch.save(net, best_path)
+            if not os.path.isfile(best_path) or os.path.getsize(best_path) < 1024:
+                raise RuntimeError('best_model.pth was not written correctly: %s' % best_path)
             manifest = {
                 'epoch': int(epoch),
                 'val_iou': float(iou),
