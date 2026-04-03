@@ -360,6 +360,19 @@ def train(epoch, net, device, train_data, optimizer, batches_per_epoch, vis=Fals
 
 def run():
     args = parse_args()
+    _repo_root = os.path.abspath(os.path.dirname(__file__))
+    _defer_v34 = (
+        os.path.isfile(os.path.join(_repo_root, 'DEFER_ABLATION_V3_V4'))
+        or os.path.isfile(os.path.join(_repo_root, 'logs', 'ablation', 'DEFER_V3_V4'))
+    )
+    if args.network in ('coordnet_ablate_v3', 'coordnet_ablate_v4') and _defer_v34:
+        print(
+            'Blocked: {} is deferred while logs/ablation/DEFER_V3_V4 exists.'.format(
+                args.network,
+            ),
+            file=sys.stderr,
+        )
+        sys.exit(3)
     _install_imageio_shim()
     # On Windows, DataLoader uses spawn() workers that don't inherit our runtime shims.
     # Force single-process loading to avoid binary-incompatible wheels (skimage/imagecodecs).

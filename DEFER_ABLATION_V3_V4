@@ -1,0 +1,2 @@
+When this file exists, train_network.py refuses coordnet_ablate_v3 / coordnet_ablate_v4.
+Delete this file to allow v3/v4 training again.

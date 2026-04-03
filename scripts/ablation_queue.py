@@ -1,5 +1,5 @@
 """
-Sequential ablation training: v1 -> v2 -> v3 -> v4 on Jacquard.
+Sequential ablation training on Jacquard (default: v1 -> v2 only; v3/v4 optional / deferred).
 - Waits if an in-progress run already exists for v1 (or any variant).
 - After each run, updates ablation_results.tsv and appends a line to ablation_progress.log.
 
@@ -50,15 +50,10 @@ COMMON = [
     LOGDIR,
 ]
 
+# Extend with v3/v4 when DEFER_V3_V4 is removed and you want the full grid.
 VARIANTS = [
     ("ablation_v1_baseline", "coordnet_ablate_v1", "ablation_v1_baseline"),
     ("ablation_v2_baseline_CA", "coordnet_ablate_v2", "ablation_v2_baseline_CA"),
-    (
-        "ablation_v3_baseline_decoupled",
-        "coordnet_ablate_v3",
-        "ablation_v3_baseline_decoupled",
-    ),
-    ("ablation_v4_ours_final", "coordnet_ablate_v4", "ablation_v4_ours_final"),
 ]
 
 
@@ -192,7 +187,7 @@ def finalize_variant(variant_key: str, run_dir: str) -> None:
 
 def main() -> int:
     os.makedirs(LOGDIR, exist_ok=True)
-    _log_progress("ablation_queue: starting sequence v1->v4")
+    _log_progress("ablation_queue: starting sequence (active: %s)" % ([v[0] for v in VARIANTS],))
 
     for variant_key, network, description in VARIANTS:
         existing = find_latest_run_dir(description)
