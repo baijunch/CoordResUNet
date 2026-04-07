@@ -23,6 +23,7 @@ if not hasattr(np, "int"):
 
 from hardware.device import get_device
 from inference.models import get_network
+from inference.models.grasp_model import GraspModel
 from utils.data import get_dataset
 from utils.visualisation.gridshow import gridshow
 
@@ -207,6 +208,32 @@ def parse_args():
                         help='Learning rate')
     parser.add_argument('--weight-decay', type=float, default=1e-4,
                         help='Weight decay for optimizers that support it')
+
+    # Loss (GraspModel pos branch + multi-task weights; only used when network subclasses GraspModel).
+    focal_grp = parser.add_mutually_exclusive_group()
+    focal_grp.add_argument(
+        '--use-focal-pos',
+        dest='use_focal_pos',
+        action='store_true',
+        help='Train pos map with focal BCE-with-logits (soft y_pos).',
+    )
+    focal_grp.add_argument(
+        '--no-use-focal-pos',
+        dest='use_focal_pos',
+        action='store_false',
+        help='Train pos map with Smooth L1 (Iter-1-style).',
+    )
+    parser.set_defaults(use_focal_pos=False)
+    parser.add_argument('--focal-alpha', type=float, default=0.25,
+                        help='Focal loss alpha (foreground balance) when --use-focal-pos.')
+    parser.add_argument('--focal-gamma', type=float, default=2.0,
+                        help='Focal focusing parameter when --use-focal-pos.')
+    parser.add_argument('--loss-pos-weight', type=float, default=2.0,
+                        help='Multiplier for pos / focal term in total loss.')
+    parser.add_argument('--loss-width-weight', type=float, default=1.5,
+                        help='Multiplier for width (smooth L1) term.')
+    parser.add_argument('--loss-angle-weight', type=float, default=1.0,
+                        help='Multiplier for cos and sin (smooth L1) terms.')
 
     # Logging etc.
     parser.add_argument('--description', type=str, default='',
@@ -478,6 +505,15 @@ def run():
     # net = torch.load('/home/yusheng/code/new_grasp/logs/210222_2305_/epoch_02_iou_0.97')
     
     net = net.to(device)
+    if isinstance(net, GraspModel):
+        net.set_loss_options(
+            use_focal_pos=args.use_focal_pos,
+            focal_alpha=args.focal_alpha,
+            focal_gamma=args.focal_gamma,
+            loss_pos_weight=args.loss_pos_weight,
+            loss_width_weight=args.loss_width_weight,
+            loss_angle_weight=args.loss_angle_weight,
+        )
     logging.info('Done')
 
     if args.optim.lower() == 'adamw':

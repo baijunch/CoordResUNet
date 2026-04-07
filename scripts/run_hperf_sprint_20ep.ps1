@@ -9,5 +9,6 @@ conda run -n SE-ResUNet python -u train_network.py `
   --batch-size 8 `
   --epochs 20 `
   --num-workers 4 `
+  --use-focal-pos `
   --description hperf_sprint_20ep_focal `
   --logdir "E:\SE-ResUNet\SE-ResUNet\logs\sprint"

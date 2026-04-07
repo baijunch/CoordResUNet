@@ -10,6 +10,29 @@ class GraspModel(nn.Module):
 
     def __init__(self):
         super(GraspModel, self).__init__()
+        # Overridden by train_network.py via set_loss_options().
+        self.use_focal_pos = False
+        self.focal_alpha = 0.25
+        self.focal_gamma = 2.0
+        self.loss_pos_weight = 2.0
+        self.loss_width_weight = 1.5
+        self.loss_angle_weight = 1.0
+
+    def set_loss_options(
+        self,
+        use_focal_pos=True,
+        focal_alpha=0.25,
+        focal_gamma=2.0,
+        loss_pos_weight=2.0,
+        loss_width_weight=1.5,
+        loss_angle_weight=1.0,
+    ):
+        self.use_focal_pos = bool(use_focal_pos)
+        self.focal_alpha = float(focal_alpha)
+        self.focal_gamma = float(focal_gamma)
+        self.loss_pos_weight = float(loss_pos_weight)
+        self.loss_width_weight = float(loss_width_weight)
+        self.loss_angle_weight = float(loss_angle_weight)
 
     def forward(self, x_in):
         raise NotImplementedError()
@@ -50,30 +73,30 @@ class GraspModel(nn.Module):
             sin_pred = F.interpolate(sin_pred, size=target_size, mode='bilinear', align_corners=False)
             width_pred = F.interpolate(width_pred, size=target_size, mode='bilinear', align_corners=False)
 
-        # 核心修改点：为不同任务分配权重
-        # Grasp-Focal on quality map to handle extreme foreground/background imbalance.
-        # y_pos is a soft mask in [0, 1]; use focal BCE-with-logits for stable gradients.
-        focal_alpha = 0.25
-        focal_gamma = 2.0
-        bce = F.binary_cross_entropy_with_logits(pos_pred, y_pos, reduction='none')
-        pos_prob = torch.sigmoid(pos_pred)
-        pt = y_pos * pos_prob + (1.0 - y_pos) * (1.0 - pos_prob)
-        alpha_t = y_pos * focal_alpha + (1.0 - y_pos) * (1.0 - focal_alpha)
-        p_loss = (alpha_t * (1.0 - pt).pow(focal_gamma) * bce).mean()
+        # Pos map: optional focal BCE (--use-focal-pos) or Smooth L1 (Iter-1-style).
+        if self.use_focal_pos:
+            fa = self.focal_alpha
+            fg = self.focal_gamma
+            bce = F.binary_cross_entropy_with_logits(pos_pred, y_pos, reduction='none')
+            pos_prob = torch.sigmoid(pos_pred)
+            pt = y_pos * pos_prob + (1.0 - y_pos) * (1.0 - pos_prob)
+            alpha_t = y_pos * fa + (1.0 - y_pos) * (1.0 - fa)
+            p_loss = (alpha_t * (1.0 - pt).pow(fg) * bce).mean()
+        else:
+            p_loss = F.smooth_l1_loss(pos_pred, y_pos)
+
         cos_loss = F.smooth_l1_loss(cos_pred, y_cos)
         sin_loss = F.smooth_l1_loss(sin_pred, y_sin)
         width_loss = F.smooth_l1_loss(width_pred, y_width)
 
-        # DecoupledCAHead separates localization and orientation paths.
-        # Keep a stronger localization signal while preserving angle supervision.
-        pos_weight = 2.0
-        width_weight = 1.5
-        angle_weight = 1.0
+        pw = self.loss_pos_weight
+        ww = self.loss_width_weight
+        aw = self.loss_angle_weight
         total_loss = (
-            pos_weight * p_loss
-            + angle_weight * cos_loss
-            + angle_weight * sin_loss
-            + width_weight * width_loss
+            pw * p_loss
+            + aw * cos_loss
+            + aw * sin_loss
+            + ww * width_loss
         )
 
         return {
