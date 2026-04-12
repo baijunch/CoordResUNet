@@ -180,6 +180,12 @@ def parse_args():
                         help='Dropout prob for training (0-1)')
     parser.add_argument('--channel-size', type=int, default=32,
                         help='Internal channel size for the network')
+    parser.add_argument(
+        '--weights',
+        type=str,
+        default='',
+        help='Path to a full-model .pth (torch.save(net)) to fine-tune; skips random init.',
+    )
 
     # Datasets
     parser.add_argument('--dataset', type=str,default='cornell',
@@ -533,16 +539,21 @@ def run():
     # Load the network
     logging.info('Loading Network...')
     input_channels = 1 * args.use_depth + 3 * args.use_rgb
-    network = get_network(args.network)
-    net = network(
-        input_channels=input_channels,
-        dropout=args.use_dropout,
-        prob=args.dropout_prob,
-        channel_size=args.channel_size
-    )
+    if args.weights:
+        wpath = os.path.abspath(os.path.expanduser(args.weights.strip()))
+        if not os.path.isfile(wpath):
+            raise FileNotFoundError('weights not found: %s' % wpath)
+        logging.info('Fine-tune: loading full model from %s', wpath)
+        net = torch.load(wpath, map_location=device)
+    else:
+        network = get_network(args.network)
+        net = network(
+            input_channels=input_channels,
+            dropout=args.use_dropout,
+            prob=args.dropout_prob,
+            channel_size=args.channel_size
+        )
 
-    # net = torch.load('/home/yusheng/code/new_grasp/logs/210222_2305_/epoch_02_iou_0.97')
-    
     net = net.to(device)
     if isinstance(net, GraspModel):
         net.set_loss_options(
