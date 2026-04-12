@@ -1,0 +1,16 @@
+{
+  "model_path": "E:\\SE-ResUNet\\SE-ResUNet\\logs\\sprint\\260409_1656_iter5_cleanval_smoothl1_20ep\\best_model.pth",
+  "dataset": "jacquard",
+  "dataset_path": "E:\\SE-ResUNet\\SE-ResUNet\\dataset\\Jacquard_Dataset_3",
+  "split": 0.9,
+  "ds_shuffle": false,
+  "ds_rotate": 0.0,
+  "num_workers": 0,
+  "iou_threshold": 0.25,
+  "n_grasps": 1,
+  "correct": 414,
+  "failed": 18,
+  "val_iou": 0.9583333333333334,
+  "avg_eval_time_ms": 604.8909381583885,
+  "failures_saved": 0
+}
