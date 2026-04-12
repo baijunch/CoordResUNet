@@ -235,6 +235,13 @@ def parse_args():
     parser.add_argument('--loss-angle-weight', type=float, default=1.0,
                         help='Multiplier for cos and sin (smooth L1) terms.')
 
+    parser.add_argument(
+        '--save-clean-val-per-sample',
+        action='store_true',
+        default=False,
+        help='If set, write clean-val per-sample success JSON each epoch under <run>/clean_val_per_sample/.',
+    )
+
     # Logging etc.
     parser.add_argument('--description', type=str, default='',
                         help='Training description')
@@ -264,7 +271,7 @@ def parse_args():
     return args
 
 
-def validate(net, device, val_data):
+def validate(net, device, val_data, *, watch_dataset_idx=None, save_per_sample_path=None):
     """
     Run validation.
     :param net: Network
@@ -284,6 +291,10 @@ def validate(net, device, val_data):
     }
 
     ld = len(val_data)
+
+    per_sample = [] if (watch_dataset_idx is not None or save_per_sample_path) else None
+    watch_ok = 0
+    watch_total = len(watch_dataset_idx) if watch_dataset_idx is not None else 0
 
     with torch.no_grad():
         for x, y, didx, rot, zoom_factor in val_data:
@@ -313,6 +324,23 @@ def validate(net, device, val_data):
                 results['correct'] += 1
             else:
                 results['failed'] += 1
+
+            if per_sample is not None:
+                didx_i = int(didx)
+                succ = bool(s)
+                per_sample.append({'dataset_idx': didx_i, 'success': succ})
+                if watch_dataset_idx is not None and didx_i in watch_dataset_idx and succ:
+                    watch_ok += 1
+
+    if save_per_sample_path and per_sample is not None:
+        os.makedirs(os.path.dirname(save_per_sample_path), exist_ok=True)
+        with open(save_per_sample_path, 'w', encoding='utf-8') as f:
+            json.dump(per_sample, f)
+        results['clean_val_per_sample_path'] = save_per_sample_path
+
+    if watch_dataset_idx is not None:
+        results['watch_success'] = int(watch_ok)
+        results['watch_total'] = int(watch_total)
 
     return results
 
@@ -454,17 +482,28 @@ def run():
     # Load Dataset
     logging.info('Loading {} Dataset...'.format(args.dataset.title()))
     Dataset = get_dataset(args.dataset)
-    dataset = Dataset(args.dataset_path,
-                      ds_rotate=args.ds_rotate,
-                      random_rotate=True,
-                      random_zoom=True,
-                      include_depth=args.use_depth,
-                      include_rgb=args.use_rgb)
-    logging.info('Dataset size is {}'.format(dataset.length))
+    # IMPORTANT: keep training augmentation on, but make validation deterministic to match evaluate.py.
+    train_dataset = Dataset(
+        args.dataset_path,
+        ds_rotate=args.ds_rotate,
+        random_rotate=True,
+        random_zoom=True,
+        include_depth=args.use_depth,
+        include_rgb=args.use_rgb,
+    )
+    val_dataset = Dataset(
+        args.dataset_path,
+        ds_rotate=args.ds_rotate,
+        random_rotate=False,
+        random_zoom=False,
+        include_depth=args.use_depth,
+        include_rgb=args.use_rgb,
+    )
+    logging.info('Dataset size is {}'.format(train_dataset.length))
 
     # Creating data indices for training and validation splits
-    indices = list(range(dataset.length))
-    split = int(np.floor(args.split * dataset.length))
+    indices = list(range(train_dataset.length))
+    split = int(np.floor(args.split * train_dataset.length))
     
     if args.ds_shuffle:
         np.random.seed(args.random_seed)
@@ -478,13 +517,13 @@ def run():
     val_sampler = torch.utils.data.sampler.SubsetRandomSampler(val_indices)
 
     train_data = torch.utils.data.DataLoader(
-        dataset,
+        train_dataset,
         batch_size=args.batch_size,
         num_workers=args.num_workers,
         sampler=train_sampler
     )
     val_data = torch.utils.data.DataLoader(
-        dataset,
+        val_dataset,
         batch_size=1,
         num_workers=args.num_workers,
         sampler=val_sampler
@@ -534,6 +573,11 @@ def run():
     f.close()
 
     best_iou = -1.0
+    watchlist = {
+        3904, 3929, 3963, 3967, 3984, 3996, 3998, 4012, 4040, 4107, 4119, 4131,
+        4155, 4190, 4194, 4214, 4235, 4236, 4239, 4260, 4268, 4270, 4286, 4289,
+    }
+
     for epoch in range(args.epochs):
         logging.info('Beginning Epoch {:02d}'.format(epoch))
         train_results = train(epoch, net, device, train_data, optimizer, args.batches_per_epoch, vis=args.vis)
@@ -548,9 +592,24 @@ def run():
 
         # Run Validation
         logging.info('Validating...')
-        test_results = validate(net, device, val_data)
+        per_sample_path = None
+        if args.save_clean_val_per_sample:
+            per_sample_path = os.path.join(save_folder, 'clean_val_per_sample', f'epoch_{epoch:02d}.json')
+        test_results = validate(
+            net,
+            device,
+            val_data,
+            watch_dataset_idx=watchlist,
+            save_per_sample_path=per_sample_path,
+        )
         logging.info('%d/%d = %f' % (test_results['correct'], test_results['correct'] + test_results['failed'],
                                      test_results['correct'] / (test_results['correct'] + test_results['failed'])))
+        if 'watch_total' in test_results and test_results['watch_total']:
+            logging.info(
+                'Watchlist (regressed24) success: %d/%d',
+                test_results['watch_success'],
+                test_results['watch_total'],
+            )
 
         # Log validation results to tensorbaord
         tb.add_scalar('loss/IOU', test_results['correct'] / (test_results['correct'] + test_results['failed']), epoch)
