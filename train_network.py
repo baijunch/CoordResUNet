@@ -164,6 +164,45 @@ except Exception:
     from utils.dataset_processing import evaluation
 
 
+class _ModelEMA:
+    """Exponential moving average of trainable parameters (validation / export use shadow weights)."""
+
+    def __init__(self, model, decay: float):
+        if not (0.0 < decay < 1.0):
+            raise ValueError('ema_decay must be in (0, 1), got %s' % decay)
+        self.decay = float(decay)
+        self.shadow = {
+            name: p.detach().clone()
+            for name, p in model.named_parameters()
+            if p.requires_grad
+        }
+        self._backup = {}
+
+    @torch.no_grad()
+    def update(self, model):
+        d = self.decay
+        for name, p in model.named_parameters():
+            if not p.requires_grad or name not in self.shadow:
+                continue
+            self.shadow[name].mul_(d).add_(p.detach(), alpha=1.0 - d)
+
+    @torch.no_grad()
+    def apply_shadow(self, model):
+        self._backup.clear()
+        for name, p in model.named_parameters():
+            if name not in self.shadow:
+                continue
+            self._backup[name] = p.detach().clone()
+            p.data.copy_(self.shadow[name])
+
+    @torch.no_grad()
+    def restore(self, model):
+        for name, p in model.named_parameters():
+            if name in self._backup:
+                p.data.copy_(self._backup[name])
+        self._backup.clear()
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description='Train network')
 
@@ -271,6 +310,18 @@ def parse_args():
         default='',
         help='Optional directory (e.g. UNC path on Server 2) to copy best_model.pth when validation IoU improves.',
     )
+    parser.add_argument(
+        '--ema-decay',
+        type=float,
+        default=0.0,
+        help='If in (0,1), maintain EMA of trainable weights; validate and save best_model with EMA weights.',
+    )
+    parser.add_argument(
+        '--target-val-correct',
+        type=int,
+        default=0,
+        help='If > 0, stop training after the first epoch where clean-val correct count reaches this value.',
+    )
 
     args = parser.parse_args()
     args.logdir = os.path.abspath(args.logdir)
@@ -351,7 +402,7 @@ def validate(net, device, val_data, *, watch_dataset_idx=None, save_per_sample_p
     return results
 
 
-def train(epoch, net, device, train_data, optimizer, batches_per_epoch, vis=False):
+def train(epoch, net, device, train_data, optimizer, batches_per_epoch, vis=False, ema=None):
     """
     Run one training epoch
     :param epoch: Current epoch
@@ -397,6 +448,8 @@ def train(epoch, net, device, train_data, optimizer, batches_per_epoch, vis=Fals
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
+            if ema is not None:
+                ema.update(net)
 
             # Display the images
             if vis:
@@ -575,6 +628,11 @@ def run():
 
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs, eta_min=1e-6)
 
+    ema = None
+    if args.ema_decay > 0.0:
+        ema = _ModelEMA(net, decay=args.ema_decay)
+        logging.info('EMA enabled (decay=%s); validation and best checkpoint use EMA weights.', args.ema_decay)
+
     # Print model architecture.
     summary(net, (input_channels, 300, 300))
     f = open(os.path.join(save_folder, 'arch.txt'), 'w')
@@ -589,9 +647,19 @@ def run():
         4155, 4190, 4194, 4214, 4235, 4236, 4239, 4260, 4268, 4270, 4286, 4289,
     }
 
+    hit_target_stop = False
     for epoch in range(args.epochs):
         logging.info('Beginning Epoch {:02d}'.format(epoch))
-        train_results = train(epoch, net, device, train_data, optimizer, args.batches_per_epoch, vis=args.vis)
+        train_results = train(
+            epoch,
+            net,
+            device,
+            train_data,
+            optimizer,
+            args.batches_per_epoch,
+            vis=args.vis,
+            ema=ema,
+        )
         
         # 🚀 每个 Epoch 结束记得步进
         scheduler.step()
@@ -606,13 +674,19 @@ def run():
         per_sample_path = None
         if args.save_clean_val_per_sample:
             per_sample_path = os.path.join(save_folder, 'clean_val_per_sample', f'epoch_{epoch:02d}.json')
-        test_results = validate(
-            net,
-            device,
-            val_data,
-            watch_dataset_idx=watchlist,
-            save_per_sample_path=per_sample_path,
-        )
+        if ema is not None:
+            ema.apply_shadow(net)
+        try:
+            test_results = validate(
+                net,
+                device,
+                val_data,
+                watch_dataset_idx=watchlist,
+                save_per_sample_path=per_sample_path,
+            )
+        finally:
+            if ema is not None:
+                ema.restore(net)
         logging.info('%d/%d = %f' % (test_results['correct'], test_results['correct'] + test_results['failed'],
                                      test_results['correct'] / (test_results['correct'] + test_results['failed'])))
         if 'watch_total' in test_results and test_results['watch_total']:
@@ -634,16 +708,30 @@ def run():
         if iou > best_iou:
             best_iou = iou
             best_path = os.path.join(save_folder, 'best_model.pth')
-            torch.save(net, best_path)
+            if ema is not None:
+                ema.apply_shadow(net)
+            try:
+                torch.save(net, best_path)
+            finally:
+                if ema is not None:
+                    ema.restore(net)
             if not os.path.isfile(best_path) or os.path.getsize(best_path) < 1024:
                 raise RuntimeError('best_model.pth was not written correctly: %s' % best_path)
+            hit_tgt = bool(
+                args.target_val_correct > 0
+                and test_results['correct'] >= args.target_val_correct
+            )
             manifest = {
                 'epoch': int(epoch),
                 'val_iou': float(iou),
+                'val_correct': int(test_results['correct']),
+                'val_total': int(test_results['correct'] + test_results['failed']),
                 'description': args.description,
                 'network': args.network,
                 'dataset': args.dataset,
                 'commit_export': 'best_model.pth',
+                'ema_decay': float(args.ema_decay) if args.ema_decay > 0 else None,
+                'hit_clean_val_target': hit_tgt,
             }
             with open(os.path.join(save_folder, 'best_manifest.json'), 'w', encoding='utf-8') as mf:
                 json.dump(manifest, mf, indent=2)
@@ -657,6 +745,18 @@ def run():
                     with open(os.path.join(export_root, 'best_manifest.json'), 'w', encoding='utf-8') as mf:
                         json.dump({**manifest, 'exported_to': export_path}, mf, indent=2)
                     logging.info('Exported best checkpoint to %s', export_path)
+
+        if args.target_val_correct > 0 and test_results['correct'] >= args.target_val_correct:
+            logging.info(
+                'Target clean-val correct %d >= %d — stopping (surgical stop).',
+                test_results['correct'],
+                args.target_val_correct,
+            )
+            hit_target_stop = True
+            break
+
+    if hit_target_stop:
+        logging.info('Training ended early after reaching --target-val-correct.')
 
 
 if __name__ == '__main__':
